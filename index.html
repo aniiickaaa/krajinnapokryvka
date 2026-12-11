@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Krajinná pokrývka Slovenska 1990–2018</title>
+<meta name="description" content="Interaktívna mapa krajinnej pokrývky Slovenska v rokoch 1990, 2000, 2006, 2012 a 2018 vrátane zmien medzi obdobiami.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root{
+    --bg:#ffffff; --fg:#1d2327; --muted:#5f6b73; --line:#dde3e7; --accent:#2f6f4e;
+    --shadow:0 2px 12px rgba(0,0,0,.18);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#1c2125; --fg:#e8ecef; --muted:#9aa6ae; --line:#333c42; --accent:#5fb98a; --shadow:0 2px 12px rgba(0,0,0,.5); }
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg)}
+  #map{position:absolute;inset:0}
+  #panel{
+    position:absolute;z-index:1000;top:12px;left:12px;width:320px;max-height:calc(100% - 24px);
+    overflow:auto;background:var(--bg);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px;
+  }
+  h1{font-size:17px;line-height:1.25;margin:0 0 2px}
+  .sub{font-size:12px;color:var(--muted);margin:0 0 12px}
+  .label{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:12px 0 6px}
+  .seg{display:flex;flex-wrap:wrap;gap:6px}
+  .seg button{
+    flex:1 1 auto;border:1px solid var(--line);background:transparent;color:var(--fg);
+    padding:6px 10px;border-radius:7px;font:inherit;font-size:13px;cursor:pointer;
+  }
+  .seg button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+  .row{display:flex;align-items:center;gap:8px;font-size:13px}
+  .row input[type=range]{flex:1}
+  select{width:100%;padding:6px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit;font-size:13px}
+  #legend{display:grid;gap:5px;margin:0;padding:0;list-style:none}
+  #legend li{display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:1.25}
+  #legend i{flex:0 0 16px;height:16px;border-radius:3px;border:1px solid rgba(0,0,0,.25)}
+  #info{min-height:38px;font-size:13px;border-top:1px solid var(--line);margin-top:12px;padding-top:10px;color:var(--muted)}
+  #info b{color:var(--fg)}
+  #status{font-size:12px;color:var(--muted);margin-top:8px;min-height:16px}
+  #foot{font-size:11px;color:var(--muted);margin-top:10px;line-height:1.4}
+  @media (max-width:640px){
+    #panel{top:auto;bottom:0;left:0;right:0;width:auto;max-height:46%;border-radius:12px 12px 0 0}
+  }
+</style>
+</head>
+<body>
+<div id="map" role="application" aria-label="Mapa krajinnej pokrývky"></div>
+
+<aside id="panel">
+  <h1>Krajinná pokrývka Slovenska</h1>
+  <p class="sub">Stav a zmeny v rokoch 1990–2018</p>
+
+  <div class="label">Zobrazenie</div>
+  <div class="seg" id="modeBtns"></div>
+
+  <div class="label" id="timeLabel">Rok</div>
+  <div class="seg" id="timeBtns"></div>
+
+  <div class="label">Priehľadnosť vrstvy</div>
+  <div class="row"><span>0 %</span><input id="opacity" type="range" min="0.2" max="1" step="0.05" value="0.8" aria-label="Nepriehľadnosť vrstvy"><span>100 %</span></div>
+
+  <div class="label">Podkladová mapa</div>
+  <select id="base" aria-label="Podkladová mapa">
+    <option value="light">Svetlá</option>
+    <option value="osm">OpenStreetMap</option>
+  </select>
+
+  <div class="label">Legenda</div>
+  <ul id="legend"></ul>
+
+  <div id="info">Prejdi myšou (alebo ťukni) na plochu v mape.</div>
+  <div id="status" aria-live="polite"></div>
+  <div id="foot">Dáta: Corine Land Cover. Zjednodušená geometria na zobrazenie na webe.</div>
+</aside>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+/* ---------- Nastavenia, ktoré si môžeš upraviť ---------- */
+const AREA_UNIT = '';            // napr. 'ha' alebo 'km²' – doplň podľa dát
+const YEARS = [1990, 2000, 2006, 2012, 2018];
+const PERIODS = ['1990_2000', '2000_2006', '2006_2012', '2012_2018'];
+
+const MODES = {
+  uroven2: { label: 'Úroveň 2 (podrobná)', time: 'years' },
+  uroven1: { label: 'Úroveň 1 (základná)', time: 'years' },
+  t:       { label: 'Zmeny', time: 'periods' }
+};
+
+const CLASSES = {
+  uroven1: {
+    1: ['Umelé povrchy', '#e6004d'],
+    2: ['Poľnohospodárske oblasti', '#ffffa8'],
+    3: ['Lesy a poloprírodné oblasti', '#80ff00'],
+    4: ['Mokrade', '#a6a6ff'],
+    5: ['Vodné plochy', '#00ccf2']
+  },
+  uroven2: {
+    11: ['Súvislá a nesúvislá zástavba', '#e6004d'],
+    12: ['Priemyselné, obchodné a dopravné jednotky', '#cc4df2'],
+    13: ['Ťažobné lokality, skládky, stavenisko', '#a600cc'],
+    14: ['Umelé nepoľnohospodárske zelené plochy', '#ffa6ff'],
+    21: ['Orná pôda', '#ffffa8'],
+    22: ['Trvalé plodiny', '#e68000'],
+    23: ['Trávne porasty', '#e6e64d'],
+    24: ['Heterogénne poľnohospodárske oblasti', '#ffe6a6'],
+    31: ['Lesy', '#80ff00'],
+    32: ['Kroviny a bylinná vegetácia', '#ccf24d'],
+    33: ['Plochy s malou alebo žiadnou vegetáciou', '#cccccc'],
+    41: ['Vnútrozemské mokrade', '#a6a6ff'],
+    51: ['Vnútrozemské vody', '#00ccf2']
+  },
+  /* Význam typov zmien (TYP 1–7) doplň podľa dát, zatiaľ sú to len čísla. */
+  t: {
+    1: ['Typ zmeny 1', '#e41a1c'],
+    2: ['Typ zmeny 2', '#377eb8'],
+    3: ['Typ zmeny 3', '#4daf4a'],
+    4: ['Typ zmeny 4', '#984ea3'],
+    5: ['Typ zmeny 5', '#ff7f00'],
+    6: ['Typ zmeny 6', '#a65628'],
+    7: ['Typ zmeny 7', '#f781bf']
+  }
+};
+
+/* ---------- Mapa ---------- */
+const map = L.map('map', { zoomControl: true, preferCanvas: true })
+  .fitBounds([[47.73, 16.84], [49.62, 22.57]]);
+
+const BASES = {
+  light: L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+    { maxZoom: 19, subdomains: 'abcd', attribution: '&copy; OpenStreetMap, &copy; CARTO' }),
+  osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    { maxZoom: 19, attribution: '&copy; OpenStreetMap' })
+};
+let base = BASES.light.addTo(map);
+document.getElementById('base').addEventListener('change', e => {
+  map.removeLayer(base); base = BASES[e.target.value].addTo(map); base.bringToBack();
+});
+
+const renderer = L.canvas({ padding: 0.3 });
+const state = { mode: 'uroven2', time: 4, opacity: 0.8 };
+const cache = {};
+let current = null, token = 0;
+
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n).toLocaleString('sk-SK', { maximumFractionDigits: 2 });
+
+function fileName() {
+  const m = state.mode;
+  return m === 't' ? `t_${PERIODS[state.time]}` : `${m}_${YEARS[state.time]}`;
+}
+
+function loadData(name) {
+  if (!cache[name]) {
+    cache[name] = fetch(`data/${name}.geojson`).then(r => {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    });
+  }
+  return cache[name];
+}
+
+function codeOf(props) {
+  const k = Object.keys(props).find(k => k !== 'rozloha');
+  return props[k];
+}
+
+function styleFn(f) {
+  const cls = CLASSES[state.mode][codeOf(f.properties)];
+  const color = cls ? cls[1] : '#888888';
+  return { stroke: true, color, weight: 0.4, opacity: state.opacity,
+           fillColor: color, fillOpacity: state.opacity };
+}
+
+async function show() {
+  const my = ++token;
+  $('status').textContent = 'Načítavam vrstvu…';
+  try {
+    const data = await loadData(fileName());
+    if (my !== token) return;
+    if (current) map.removeLayer(current);
+    current = L.geoJSON(data, { style: styleFn, renderer });
+    current.on('mouseover click', e => {
+      const p = e.layer.feature.properties;
+      const c = codeOf(p), cls = CLASSES[state.mode][c];
+      const unit = AREA_UNIT ? ' ' + AREA_UNIT : '';
+      $('info').innerHTML = `<b>${cls ? cls[0] : 'Trieda ' + c}</b><br>Kód: ${c}` +
+        (p.rozloha != null ? `<br>Rozloha: ${fmt(p.rozloha)}${unit}` : '');
+    });
+    current.addTo(map);
+    $('status').textContent = '';
+  } catch (err) {
+    if (my === token) $('status').textContent = 'Vrstvu sa nepodarilo načítať.';
+  }
+}
+
+/* ---------- Ovládanie ---------- */
+function buildLegend() {
+  $('legend').innerHTML = Object.entries(CLASSES[state.mode])
+    .map(([c, [name, color]]) => `<li><i style="background:${color}"></i><span>${name}</span></li>`).join('');
+}
+
+function buildTime() {
+  const periods = MODES[state.mode].time === 'periods';
+  $('timeLabel').textContent = periods ? 'Obdobie zmeny' : 'Rok';
+  const items = periods ? PERIODS.map(p => p.replace('_', '–')) : YEARS;
+  const box = $('timeBtns'); box.innerHTML = '';
+  items.forEach((label, i) => {
+    const b = document.createElement('button');
+    b.textContent = label; b.setAttribute('aria-pressed', i === state.time);
+    b.onclick = () => { state.time = i; buildTime(); show(); };
+    box.appendChild(b);
+  });
+}
+
+function buildModes() {
+  const box = $('modeBtns'); box.innerHTML = '';
+  Object.entries(MODES).forEach(([key, m]) => {
+    const b = document.createElement('button');
+    b.textContent = m.label; b.setAttribute('aria-pressed', key === state.mode);
+    b.onclick = () => {
+      const wasT = state.mode === 't';
+      state.mode = key;
+      if (MODES[key].time === 'periods' && !wasT) state.time = PERIODS.length - 1;
+      if (MODES[key].time === 'years' && wasT) state.time = YEARS.length - 1;
+      buildModes(); buildTime(); buildLegend(); show();
+    };
+    box.appendChild(b);
+  });
+}
+
+$('opacity').addEventListener('input', e => {
+  state.opacity = parseFloat(e.target.value);
+  if (current) current.setStyle(styleFn);
+});
+
+buildModes(); buildTime(); buildLegend(); show();
+</script>
+</body>
+</html>
